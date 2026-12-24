@@ -3,6 +3,8 @@
 -- Host: 127.0.0.1    Database: jianchuan
 -- ------------------------------------------------------
 -- Server version	8.0.46
+-- 注意：仓库内此备份文件的 `user`.`password` 已打码为占位串 MASKED_BCRYPT_HASH，
+--       导入后需重置账号密码（或在页面重新注册）才能登录。
 
 /*!40101 SET @OLD_CHARACTER_SET_CLIENT=@@CHARACTER_SET_CLIENT */;
 /*!40101 SET @OLD_CHARACTER_SET_RESULTS=@@CHARACTER_SET_RESULTS */;
