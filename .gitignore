@@ -1,0 +1,38 @@
+# ===== 依赖（由使用者 npm install 自行安装）=====
+node_modules/
+
+# ===== 构建 / 打包产物 =====
+frontend/dist/
+frontend/dist-desktop/
+desktop/web/
+desktop/release*/
+backend/target/
+*.jar
+*.exe
+
+# ===== 构建缓存 =====
+desktop/.electron-cache/
+desktop/.builder-cache/
+frontend/.vite/
+.vite/
+
+# ===== 运行时数据与日志（不提交，按环境自行生成）=====
+logs/
+downloads/
+file-center/
+update-repo/
+backup/
+dump.rdb
+backend/run.log
+backend/run-error.log
+backend/quicktest/
+
+# ===== 编辑器 / 系统临时文件 =====
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# ===== 本地工具目录 =====
+.workbuddy/
+.screenshots/

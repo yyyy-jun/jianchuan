@@ -1,0 +1,150 @@
+# ============================================================
+# 简传后端配置文件
+# ============================================================
+
+server:
+  port: 8080                    # 后端服务端口
+  servlet:
+    context-path: /api          # REST 接口统一前缀
+  tomcat:
+    # ★ 关键：限制大文件请求体。Tomcat 默认 max-swallow-size=2MB，
+    # 超过直接在 connector 层 500，Spring Boot 根本看不到！
+    # 我们分块 10MB，给 100MB 余量足够
+    max-swallow-size: 100MB
+    max-http-form-post-size: 100MB
+    # ========== Tomcat 线程池（HTTP 请求处理） ==========
+    # 默认 max=200，min-spare=10。文件中心多用户并发下载时提升吞吐
+    threads:
+      max: 400                    # 最多 400 个 HTTP 工作线程
+      min-spare: 30               # 最小空闲线程（启动就预热）
+    accept-count: 200             # 等待队列（线程打满后排队数）
+    connection-timeout: 30000     # 连接超时（毫秒）
+    max-connections: 10000        # 同时最大连接数
+
+spring:
+  application:
+    name: jianchuan-backend
+  servlet:
+    multipart:
+      max-file-size: 10GB
+      max-request-size: 10GB
+  # ========== MySQL ==========
+  datasource:
+    url: jdbc:mysql://localhost:3306/jianchuan?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&characterEncoding=UTF-8
+    username: root
+    password: ${DB_PASSWORD}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    # ========== HikariCP 连接池（DB 性能） ==========
+    hikari:
+      maximum-pool-size: 30           # 最大连接数（默认 10，太保守）
+      minimum-idle: 10                # 最小空闲连接
+      connection-timeout: 30000       # 获取连接超时（毫秒）
+      idle-timeout: 600000            # 空闲连接 10 分钟回收
+      max-lifetime: 1800000           # 连接最大存活 30 分钟（MySQL wait_timeout 默认 8h）
+      connection-test-query: SELECT 1
+      pool-name: JianChuanHikariPool
+  jpa:
+    hibernate:
+      ddl-auto: update         # 自动根据实体类同步表结构
+    show-sql: false
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.MySQL8Dialect
+        format_sql: true
+    open-in-view: false
+
+  # ========== Redis ==========
+  data:
+    redis:
+      host: localhost              # 后端和 Redis 同机，用 localhost 绕开 Mihomo 代理的异步连接劫持
+      port: 6379
+      database: 1                 # 使用 DB1，和其他应用隔离（Redis 共 0-15 共 16 个库）
+      timeout: 3s
+      lettuce:
+        pool:
+          max-active: 16          # 提高 Redis 并发（默认 8）
+          max-idle: 16
+          min-idle: 4
+          max-wait: 2s
+        # 共享原生连接（Lettuce 本身线程安全，共享可大幅提升吞吐）
+        share-native-connection: true
+
+# 简传自定义配置
+jianchuan:
+  # 下载文件保存目录（默认用户目录下的 jianchuan-files）
+  download-dir: D:/workspace/简传/downloads
+  # 文件中心专用存储根目录（长期保留的用户主动上传的文件）
+  file-center-dir: D:/workspace/简传/file-center
+  # 分块大小（10MB），大文件分块传输
+  chunk-size: 10485760
+  # UDP 广播发现端口（同网段设备互通）
+  discover-port: 9090
+  # 设备名（默认取计算机名，用户可在界面修改）
+  device-name: ${COMPUTERNAME:简传设备}
+
+  # ========== 业务线程池（@Async 用） ==========
+  thread-pool:
+    # 通用业务异步任务
+    common:
+      core-size: 8
+      max-size: 32
+      queue-capacity: 500
+      keep-alive-seconds: 60
+    # 文件 IO 异步任务（上传/下载/删除等）
+    file-io:
+      core-size: 4
+      max-size: 16
+      queue-capacity: 200
+      keep-alive-seconds: 120
+    # WebSocket 消息广播
+    websocket:
+      core-size: 4
+      max-size: 16
+      queue-capacity: 1000
+      keep-alive-seconds: 60
+
+  # ========== 文件中心下载优化 ==========
+  file-center:
+    # 下载缓冲区大小（默认 1MB，越大吞吐越高，但内存占用上升）
+    download-buffer-size: 1048576
+    # 是否支持 HTTP Range（断点续传 / 多线程下载器）
+    support-range: true
+
+# 日志配置
+logging:
+  # ========== 日志文件路径 ==========
+  # file.path：日志目录（文件名默认为 spring.log）
+  # file.name：完整文件路径（优先级高于 file.path）
+  # 两者取其一即可，这里用 path 让 Spring Boot 自动命名
+  file:
+    path: ${JIANCHUAN_LOG_DIR:D:/workspace/简传/logs}
+    # 如果想自己定文件名，取消下面这行的注释：
+    # name: ${JIANCHUAN_LOG_DIR:D:/workspace/简传/logs}/jianchuan.log
+
+  # ========== 日志级别 ==========
+  level:
+    root: info                    # 全局默认 INFO
+    com.jianchuan: debug          # 本项目代码 DEBUG
+    org.springframework.web.socket: info
+    org.hibernate.SQL: warn       # Hibernate SQL 不打印（太啰嗦）
+    org.hibernate.orm.deprecation: warn
+
+  # ========== 控制台日志格式 ==========
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} %highlight(%-5level) [%thread] %cyan(%logger{36}) : %msg%n"
+    file: "%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%thread] %logger{36} : %msg%n"
+    dateformat: yyyy-MM-dd HH:mm:ss.SSS
+
+  # ========== 文件滚动策略（按天 + 按大小） ==========
+  logback:
+    rollingpolicy:
+      # 单个日志文件最大 100MB，超过就滚动
+      max-file-size: 100MB
+      # 日志保留 30 天，超期自动删除
+      max-history: 30
+      # 所有日志文件总大小上限 3GB，超过就清理最老的
+      total-size-cap: 3GB
+      # 启动时是否清理历史日志（生产建议 false）
+      clean-history-on-start: false
+      # 滚动后的文件名模式：jianchuan.2026-12-23.0.log
+      file-name-pattern: ${LOG_FILE}.%d{yyyy-MM-dd}.%i.log

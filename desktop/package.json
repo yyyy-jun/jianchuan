@@ -1,0 +1,55 @@
+{
+  "name": "jianchuan-desktop",
+  "version": "1.0.5",
+  "description": "简传 Windows 桌面客户端",
+  "main": "main.js",
+  "author": "简传",
+  "private": true,
+  "scripts": {
+    "prepare:web": "node copy-web.mjs",
+    "start": "electron .",
+    "pack": "npm run prepare:web && node pack.mjs",
+    "publish:update": "node publish-update.mjs"
+  },
+  "devDependencies": {
+    "electron": "^33.4.11",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.jianchuan.desktop",
+    "productName": "简传",
+    "directories": {
+      "output": "release"
+    },
+    "electronDownload": {
+      "mirror": "https://npmmirror.com/mirrors/electron/",
+      "cache": "D:/workspace/简传/desktop/.electron-cache"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "archive.js",
+      "updater.js",
+      "web/**/*"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "简传",
+      "artifactName": "简传-Setup-${version}.${ext}"
+    }
+  }
+}

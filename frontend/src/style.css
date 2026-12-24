@@ -1,0 +1,45 @@
+/* =====================================================================
+   简传前端 - 全局样式
+   =====================================================================
+   浅色主题配色，与系统页面（顶栏白、内容区 #f5f7fa）保持一致
+   ===================================================================== */
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html, body, #app {
+  width: 100%;
+  height: 100%;
+  font-family: "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif;
+}
+
+/* 整体页面背景：与内容区一致的浅灰（页面自身有背景时会被覆盖） */
+body {
+  background: #f5f7fa;
+  color: #303133;
+  overflow: hidden;
+}
+
+/* 滚动条美化 */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(144, 147, 153, 0.35);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(144, 147, 153, 0.55);
+}
+
+/* 弹窗保持 Element Plus 默认浅色（白底 + 深色标题），不再套旧版深色皮肤 */
+.el-progress-bar__inner {
+  background: linear-gradient(90deg, #409eff, #667eea) !important;
+}
