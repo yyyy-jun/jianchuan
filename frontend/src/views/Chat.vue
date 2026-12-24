@@ -426,6 +426,27 @@
       </template>
     </el-dialog>
 
+    <!-- 被其他端顶下线：阻塞提示，重新登录后才能继续使用 -->
+    <el-dialog
+      v-model="kickedVisible"
+      title="下线提示"
+      width="380px"
+      append-to-body
+      :close-on-click-modal="false"
+      :close-on-press-escape="false"
+      :show-close="false"
+      align-center
+    >
+      <div class="kicked-body">
+        <el-icon class="kicked-icon"><WarningFilled /></el-icon>
+        <div class="kicked-text">{{ kickedReason }}</div>
+        <div class="kicked-tip">同一账号只允许一个端在线，如需在此端继续使用请重新登录（将顶掉另一端）。</div>
+      </div>
+      <template #footer>
+        <el-button type="primary" @click="relogin">重新登录</el-button>
+      </template>
+    </el-dialog>
+
     <!-- 本机归档设置已统一收敛到全局「个人中心 → 本机存储」 -->
 
   </div>
@@ -433,7 +454,8 @@
 
 <script setup>
 import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
-import { UploadFilled, Promotion, Close, Fold, Expand, Search } from '@element-plus/icons-vue'
+import { UploadFilled, Promotion, Close, Fold, Expand, Search, WarningFilled } from '@element-plus/icons-vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { onlineUsersApi, meApi, listGroups, buildAuthedDownloadUrl, listSimpleUsers, listChatGroups, createChatGroup, dissolveChatGroup, quitChatGroup, getChatHistory, deleteChatMessage } from '../api'
 import api from '../api'
@@ -444,10 +466,15 @@ import { useUserStore } from '../stores/user'
 import { PERM } from '../utils/permission'
 
 const userStore = useUserStore()
+const router = useRouter()
 const isLocalArchiveMode = localArchive.isLocalArchive()
 
 /** 桌面端本机归档配置（保存路径等设置统一在「个人中心 → 本机存储」修改，这里只读缓存） */
 const archiveConfig = ref({ enabled: true, messageDir: '', fileDir: '', autoDownloadFiles: true, warnSizeGB: 5 })
+
+// 单端在线：被其他端顶下线后的阻塞提示
+const kickedVisible = ref(false)
+const kickedReason = ref('您的账号已在其他端登录，当前端已下线')
 
 const me = ref(null)
 const onlineUsers = ref([])
@@ -914,12 +941,36 @@ async function handleGroupChanged(raw) {
 
 // ========== WebSocket 消息处理 ==========
 
+/** 被其他端顶下线：停止轮询并弹出阻塞提示，不再自动重连 */
+function handleKicked(raw) {
+  kickedReason.value = raw.content || '您的账号已在其他端登录，当前端已下线'
+  kickedVisible.value = true
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
+}
+
+/** 重新登录：清掉本端登录态回登录页（再次登录会顶掉另一端） */
+function relogin() {
+  kickedVisible.value = false
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
+  ws.disconnect()
+  userStore.logout()
+  router.replace('/login')
+}
+
 function handleWsMessage(raw) {
   // 统一转 String，避免 Number vs String 比较失败（后端转发 JSON 时不会自动转换类型）
   const myId = String(me.value?.id)
   const fromId = raw.from != null ? String(raw.from) : null
   const toId = raw.to != null ? String(raw.to) : null
 
+  // 被其他端顶下线（服务端推送 KICKED 后关闭连接）
+  if (raw.type === 'KICKED') { handleKicked(raw); return }
+  // 断线重连成功（首次连接由 onMounted 的 ws.connect 直接返回，不会走到这里）→ 刷新在线状态并补齐断线期间的消息
+  if (raw.type === 'AUTH_OK') {
+    refreshOnline()
+    if (activeKey.value) loadHistory(activeKey.value)
+    return
+  }
   // 服务端回执：用已落库消息替换本地临时消息
   if (raw.type === 'CHAT_ACK') { applyAck(raw); return }
   // 消息被删除（自己删或对方删）
@@ -933,7 +984,7 @@ function handleWsMessage(raw) {
   // 只处理发给我的、群聊的或者广播的
   if (!isGroupMsg && toId && toId !== 'ALL' && toId !== myId) return
   // AUTH_OK 已处理，PING/PONG 已处理
-  if (raw.type === 'CONNECTED' || raw.type === 'AUTH_OK' || raw.type === 'PING' || raw.type === 'PONG') return
+  if (raw.type === 'CONNECTED' || raw.type === 'PING' || raw.type === 'PONG') return
   if (raw.type === 'ERROR') return
   // FILE_DONE 仅作传输信令：文件作为 CHAT(contentType='FILE') 消息入库并展示，避免重复气泡
   if (raw.type === 'FILE_DONE') return
@@ -1021,11 +1072,21 @@ function applyAck(raw) {
   const key = sessionKeyOfPersisted(raw)
   if (!key) return
   const arr = [...(sessionMessages.value[key] || [])]
-  // 桌面端消息不入 MySQL，ACK 仅确认发送成功，不覆盖本机已归档记录
-  if (raw.persisted === false || isLocalArchiveMode) {
-    const idx = arr.findIndex(m => raw.clientMsgId && m.clientMsgId === raw.clientMsgId)
+  // 桌面端：本机归档记录保持不变，只把服务端消息 ID 补上（用于删除、去重）
+  if (isLocalArchiveMode) {
+    const idx = arr.findIndex(m =>
+      (raw.clientMsgId && m.clientMsgId === raw.clientMsgId) ||
+      (raw.id != null && m.serverId != null && m.serverId === raw.id)
+    )
     if (idx >= 0) {
-      arr[idx] = { ...arr[idx], pending: false }
+      const serverId = raw.id != null ? raw.id : arr[idx].serverId
+      arr[idx] = {
+        ...arr[idx],
+        pending: false,
+        serverId,
+        id: serverId != null ? serverId : arr[idx].id,
+        canDelete: serverId != null && ['CHAT', 'IMAGE', 'FILE'].includes(arr[idx].type)
+      }
       sessionMessages.value = { ...sessionMessages.value, [key]: arr }
       if (activeKey.value === key) messages.value = [...arr]
     }
@@ -1167,6 +1228,11 @@ function sendMessage() {
   const content = inputMsg.value.trim()
   const target = sendTarget.value
   if (!content || !target) return
+  // 实时连接未建立（断线重连中 / 被下线）：直接提示，避免本地出现永远“发送中”的假消息
+  if (!ws.isConnected()) {
+    ElMessage.error('与服务器的实时连接已断开，正在重连，请稍后再发')
+    return
+  }
 
   // 客户端消息 ID：服务端据此去重，并通过 CHAT_ACK 回执服务端 ID
   const clientMsgId = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8)
@@ -1838,6 +1904,11 @@ onUnmounted(() => {
 }
 .chat-image:hover { transform: scale(1.02); box-shadow: 0 2px 8px rgba(0,0,0,0.2); }
 .image-progress-bar { margin-top: 6px; }
+
+.kicked-body { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 10px; padding: 6px 0; }
+.kicked-icon { font-size: 42px; color: #e6a23c; }
+.kicked-text { font-size: 15px; font-weight: 600; color: #303133; }
+.kicked-tip { font-size: 12px; color: #909399; line-height: 1.6; }
 
 /* ========== 响应式 ========== */
 

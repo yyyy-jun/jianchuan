@@ -29,27 +29,32 @@ import java.util.concurrent.RejectedExecutionException;
  * <pre>
  * 客户端连接 /ws/chat?token=xxx
  *   → afterConnectionEstablished() 等客户端发 AUTH 消息
- * 客户端发 {"type":"AUTH","token":"xxx"}
+ * 客户端发 {"type":"AUTH","token":"xxx","clientType":"WEB|DESKTOP"}
  *   → 服务器 JWT 解析出 userId
- *   → 注册 sessions.put(userId, session)
+ *   → 校验是否最新登录令牌；旧令牌直接 KICKED
+ *   → 同一账号只保留一条在线连接：新连接上线时向旧连接发 KICKED 并关闭（单端在线）
  *   → 返回 AUTH_OK
  * 之后所有消息按 userId 点对点路由
  * </pre>
  *
  * <h3>消息类型</h3>
  * <ul>
- *   <li>{@code CHAT} — 普通聊天文本</li>
+ *   <li>{@code CHAT} — 普通聊天文本（Web 端与桌面端统一落 MySQL）</li>
  *   <li>{@code FILE_OFFER} — 发送方提出发文件（给接收方看详情）</li>
  *   <li>{@code FILE_ACCEPT} / {@code FILE_REJECT} — 接收方回复</li>
  *   <li>{@code FILE_READY} — 发送方说"文件已上传，下载地址 x"</li>
  *   <li>{@code FILE_PROGRESS} — 进度更新</li>
  *   <li>{@code FILE_DONE} / {@code FILE_ERROR} / {@code FILE_CANCEL} — 结束</li>
  *   <li>{@code PING} / {@code PONG} — 心跳</li>
+ *   <li>{@code KICKED} — 服务端通知：账号已在其他端登录，当前连接被顶下线</li>
  * </ul>
  */
 @Slf4j
 @Component
 public class ChatWebSocketHandler extends TextWebSocketHandler {
+
+    /** 被顶下线时使用的 WebSocket 关闭码（4000-4999 为应用自定义区间） */
+    public static final CloseStatus KICKED_CLOSE_STATUS = new CloseStatus(4001, "kicked");
 
     private final ObjectMapper objectMapper;
     private final MessageRouterService messageRouter;
@@ -57,8 +62,11 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
     private final GroupService groupService;
     private final Executor wsExecutor;
 
-    /** 在线连接表：userId → WebSocketSession */
+    /** 在线连接表：userId → WebSocketSession（同一账号仅允许单端在线，新连接顶掉旧连接） */
     private final Map<String, WebSocketSession> sessions = new ConcurrentHashMap<>();
+
+    /** 每个账号最近一次登录签发的 token：旧 token 的 WebSocket 重连会被拒绝，避免被顶下线的端反复抢回 */
+    private final Map<String, String> activeTokens = new ConcurrentHashMap<>();
 
     /** 每个连接独立串行发送，避免并发写 WebSocket 和消息乱序 */
     private final Map<String, CompletableFuture<Void>> sendQueues = new ConcurrentHashMap<>();
@@ -87,9 +95,36 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
         String userId = (String) session.getAttributes().get(USER_ID_KEY);
+        String clientType = (String) session.getAttributes().get(CLIENT_TYPE_KEY);
         if (userId != null) {
+            // 只移除自己这条连接，避免误删已顶替上来的新连接
             sessions.remove(userId, session);
-            log.info("[简传] WebSocket 断开: userId={}, code={}", userId, status.getCode());
+            log.info("[简传] WebSocket 断开: userId={}, clientType={}, code={}", userId, clientType, status.getCode());
+        }
+    }
+
+    /**
+     * 登录成功时登记最新 token，并把该账号此前在线的连接（桌面端 / 浏览器）顶下线。
+     * 由 AuthController.login 调用。
+     */
+    public void onUserLogin(Long userId, String token) {
+        String userIdStr = String.valueOf(userId);
+        if (token != null && !token.isBlank()) activeTokens.put(userIdStr, token);
+        WebSocketSession old = sessions.get(userIdStr);
+        if (old != null) {
+            kickSession(old, "您的账号已在其他端登录，当前端已下线");
+        }
+    }
+
+    /** 主动退出登录时清理令牌绑定（只清自己这次登录的 token） */
+    public void onUserLogout(Long userId, String token) {
+        if (userId == null) return;
+        String userIdStr = String.valueOf(userId);
+        if (token != null) activeTokens.remove(userIdStr, token);
+        WebSocketSession current = sessions.get(userIdStr);
+        if (current != null) {
+            sessions.remove(userIdStr, current);
+            try { current.close(CloseStatus.NORMAL); } catch (IOException ignored) {}
         }
     }
 
@@ -114,10 +149,22 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
                     return;
                 }
                 String userIdStr = String.valueOf(userId);
+                // 同账号已用新 token 登录过 → 旧 token 的端禁止重新抢占
+                String activeToken = activeTokens.get(userIdStr);
+                if (activeToken != null && !activeToken.equals(token)) {
+                    log.info("[简传] 旧令牌尝试上线被拒绝: userId={}, session={}", userIdStr, session.getId());
+                    kickSession(session, "您的账号已在其他端登录，当前端已下线");
+                    return;
+                }
+                activeTokens.put(userIdStr, token);
                 String clientType = "DESKTOP".equalsIgnoreCase(chatMsg.getClientType()) ? "DESKTOP" : "WEB";
                 session.getAttributes().put(USER_ID_KEY, userIdStr);
                 session.getAttributes().put(CLIENT_TYPE_KEY, clientType);
-                sessions.put(userIdStr, session);
+                WebSocketSession previous = sessions.put(userIdStr, session);
+                if (previous != null && !previous.getId().equals(session.getId())) {
+                    log.info("[简传] 用户 {} 新端上线({})，顶掉旧连接 {}", userIdStr, clientType, previous.getId());
+                    kickSession(previous, "您的账号已在其他端登录，当前端已下线");
+                }
                 // 发消息给前端：注册结果 + userId
                 sendRaw(session, objectMapper.writeValueAsString(ChatMessage.builder()
                     .type("AUTH_OK")
@@ -170,8 +217,9 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
             chatMsg.setClientType(authClientType instanceof String ? (String) authClientType : "WEB");
             ChatMessage persisted = messageRouter.route(chatMsg);
             if (persisted != null) {
-                // 永久消息写入成功后才通知发送者，前端用 ACK 替换本地临时消息
-                sendToUser(userId, persisted.toBuilder().type("CHAT_ACK").build());
+                // 永久消息写入成功后才通知发送者，前端用 ACK 替换本地临时消息。
+                // 回执只发给发起这次发送的这条连接
+                sendToSession(session, persisted.toBuilder().type("CHAT_ACK").build());
             }
 
         } catch (Exception e) {
@@ -182,10 +230,15 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
 
     // ========== 对外工具方法 ==========
 
-    /** 向指定 userId 发消息（路由出口） */
+    /** 向指定 userId 的在线连接发消息（路由出口），不在线返回 false 由上层走离线暂存 */
     public boolean sendToUser(String userId, ChatMessage message) {
         WebSocketSession session = sessions.get(String.valueOf(userId));
-        if (session == null || !session.isOpen()) {
+        if (session == null) {
+            log.debug("[简传] 目标用户不在线: {}", userId);
+            return false;
+        }
+        if (!session.isOpen()) {
+            sessions.remove(String.valueOf(userId), session);
             log.debug("[简传] 目标用户不在线: {}", userId);
             return false;
         }
@@ -194,17 +247,44 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
 
     /** 广播 */
     public void broadcast(ChatMessage message) {
-        for (WebSocketSession session : sessions.values()) {
-            if (session.isOpen()) sendToSession(session, message);
+        for (Map.Entry<String, WebSocketSession> entry : sessions.entrySet()) {
+            WebSocketSession session = entry.getValue();
+            if (session.isOpen()) {
+                sendToSession(session, message);
+            } else {
+                sessions.remove(entry.getKey(), session);
+            }
         }
     }
 
     public boolean isOnline(String userId) {
-        WebSocketSession s = sessions.get(String.valueOf(userId));
-        return s != null && s.isOpen();
+        WebSocketSession session = sessions.get(String.valueOf(userId));
+        return session != null && session.isOpen();
     }
 
-    public int onlineCount() { return sessions.size(); }
+    /** 当前在线用户数 */
+    public int onlineCount() {
+        return (int) sessions.values().stream().filter(WebSocketSession::isOpen).count();
+    }
+
+    /** 向被顶下线的连接发 KICKED 通知并关闭，前端收到后不再自动重连 */
+    private void kickSession(WebSocketSession session, String reason) {
+        Object userId = session.getAttributes().get(USER_ID_KEY);
+        if (userId != null) sessions.remove(String.valueOf(userId), session);
+        try {
+            if (session.isOpen()) {
+                sendRaw(session, objectMapper.writeValueAsString(ChatMessage.builder()
+                    .type("KICKED")
+                    .from("server")
+                    .content(reason)
+                    .timestamp(System.currentTimeMillis())
+                    .build()));
+                session.close(KICKED_CLOSE_STATUS);
+            }
+        } catch (Exception e) {
+            log.debug("[简传] 关闭被顶替的会话失败: {}", e.getMessage());
+        }
+    }
 
     /**
      * 把业务消息投递到 wsExecutor，当前线程不等待网络写出。

@@ -280,6 +280,11 @@ public class ChatService {
         return user.getNickname() == null || user.getNickname().isBlank() ? user.getUsername() : user.getNickname();
     }
 
+    /** 发送者显示名（供桌面端未落库消息转发时补齐 senderName，群聊展示用） */
+    public String getDisplayName(Long userId) {
+        return userRepo.findById(userId).map(this::displayName).orElse("用户#" + userId);
+    }
+
     private String normalizeClientMsgId(String clientMsgId) {
         if (clientMsgId == null || clientMsgId.isBlank()) return null;
         String value = clientMsgId.trim();

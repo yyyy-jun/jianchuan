@@ -8,8 +8,12 @@
  *   → 发 AUTH（带 token）
  *   → 收到 AUTH_OK → 保存 userId，开始正常收发
  *
- * 断线自动重连（每 3 秒，最多 5 次）
+ * 断线自动重连（指数退避 3s→6s→12s→15s 封顶，持续重试；被顶下线后停止）
  * 心跳 PING 每 20 秒发一次
+ *
+ * <h3>单端在线</h3>
+ * 同一账号只允许一个端在线。新端登录后，服务端向旧连接推送 KICKED 并关闭（close code 4001）。
+ * 收到 KICKED 后本端置 kicked=true：不再自动重连，并把 KICKED 事件广播给页面（Chat.vue 弹下线提示）。
  * </pre>
  */
 
@@ -19,10 +23,12 @@ let ws = null
 let reconnectCount = 0
 let heartbeatTimer = null
 let reconnectTimer = null
+let kicked = false             // 是否已被其他端顶下线（被顶后不再自动重连）
+let pendingReject = null       // connect() 的 reject，用于被顶/认证失败时结束等待
 let onMessageCallbacks = []  // [{ fn, type?, any: boolean }]
 
-const MAX_RECONNECT = 5
 const RECONNECT_INTERVAL = 3000
+const RECONNECT_INTERVAL_MAX = 15000
 const HEARTBEAT_INTERVAL = 20000
 
 /**
@@ -39,13 +45,17 @@ function buildWsUrl() {
 
 export function connect(token) {
   if (ws && ws.readyState === WebSocket.OPEN) return Promise.resolve(ws)
+  // 主动发起连接（首次进入 / 重新登录后）→ 清除被顶下线状态
+  kicked = false
 
   return new Promise((resolve, reject) => {
     const url = buildWsUrl()
+    pendingReject = reject
 
     try {
       ws = new WebSocket(url)
     } catch (e) {
+      pendingReject = null
       reject(e)
       return
     }
@@ -69,8 +79,12 @@ export function connect(token) {
     }
 
     ws.onclose = () => {
-      console.log('[简传] WebSocket 断开，准备重连')
       stopHeartbeat()
+      if (kicked) {
+        console.log('[简传] WebSocket 已被顶下线，不再重连')
+        return
+      }
+      console.log('[简传] WebSocket 断开，准备重连')
       scheduleReconnect(token)
     }
   })
@@ -85,6 +99,7 @@ function handleMessage(msg, token, resolve) {
 
   if (msg.type === 'AUTH_OK') {
     console.log('[简传] WebSocket 认证成功 userId=' + msg.userId)
+    pendingReject = null
     startHeartbeat()
     resolve && resolve(ws)
     // 通知 Chat.vue 等
@@ -92,9 +107,34 @@ function handleMessage(msg, token, resolve) {
     return
   }
 
+  // 被其他端顶下线 / 认证失败：终止连接，不自动重连，通知页面弹提示
+  if (msg.type === 'KICKED' || msg.type === 'AUTH_FAIL') {
+    handleTerminated(msg)
+    return
+  }
+
   if (msg.type === 'PONG') return
 
   emit(msg)
+}
+
+/** 连接被服务端终止（顶下线 / 认证失败）：置 kicked、停心跳与重连、reject 等待中的 connect、广播事件 */
+function handleTerminated(msg) {
+  kicked = true
+  stopHeartbeat()
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null }
+  const oldWs = ws
+  ws = null
+  const frame = msg.type === 'AUTH_FAIL'
+    ? { ...msg, type: 'KICKED', content: msg.content || '登录状态已失效，请重新登录' }
+    : msg
+  emit(frame)
+  if (pendingReject) {
+    const reject = pendingReject
+    pendingReject = null
+    reject(new Error(frame.content || '已在其他端登录'))
+  }
+  try { oldWs && oldWs.close() } catch (e) { /* 忽略 */ }
 }
 
 function emit(msg) {
@@ -105,12 +145,11 @@ function emit(msg) {
 
 function scheduleReconnect(token) {
   if (reconnectTimer) clearTimeout(reconnectTimer)
-  if (reconnectCount >= MAX_RECONNECT) {
-    console.warn('[简传] 重连次数已达上限，放弃')
-    return
-  }
+  // 已被其他端顶下线时不再重连；其余情况持续重连（指数退避 3s→6s→12s→15s 封顶），不再尝试 5 次就放弃
+  if (kicked) return
   reconnectCount++
-  reconnectTimer = setTimeout(() => connect(token), RECONNECT_INTERVAL)
+  const delay = Math.min(RECONNECT_INTERVAL * Math.pow(2, Math.min(reconnectCount - 1, 3)), RECONNECT_INTERVAL_MAX)
+  reconnectTimer = setTimeout(() => connect(token), delay)
 }
 
 function startHeartbeat() {
@@ -129,7 +168,12 @@ function stopHeartbeat() {
 export function disconnect() {
   stopHeartbeat()
   if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null }
+  pendingReject = null
   if (ws) { ws.close(); ws = null }
+}
+
+export function isKicked() {
+  return kicked
 }
 
 export function isConnected() {
@@ -140,7 +184,9 @@ export function isConnected() {
 export function sendRaw(obj) {
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(obj))
+    return true
   }
+  return false
 }
 
 /**
@@ -150,7 +196,7 @@ export function sendRaw(obj) {
  * @param {string} [clientMsgId] - 客户端消息 ID，服务端据此去重并回 CHAT_ACK
  */
 export function sendChat(to, text, clientMsgId) {
-  sendRaw({
+  return sendRaw({
     type: 'CHAT',
     from: getCurrentUserId(),
     to: String(to),

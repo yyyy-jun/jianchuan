@@ -6,6 +6,7 @@ import com.jianchuan.service.OnlineUserService;
 import com.jianchuan.service.SystemConfigService;
 import com.jianchuan.service.UserService;
 import com.jianchuan.service.MessageRouterService;
+import com.jianchuan.websocket.ChatWebSocketHandler;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
@@ -29,6 +30,7 @@ public class AuthController {
     private final OnlineUserService onlineService;
     private final MessageRouterService messageRouter;
     private final SystemConfigService systemConfig;
+    private final ChatWebSocketHandler wsHandler;
 
     @GetMapping("/hello")
     public Map<String, Object> hello() {
@@ -45,7 +47,12 @@ public class AuthController {
         try {
             Map<String, Object> result = userService.login(body.username, body.password, clientIp);
             User user = userRepo.findByUsername(body.username).orElse(null);
-            if (user != null) onlineService.register(user, clientIp);
+            if (user != null) {
+                onlineService.register(user, clientIp);
+                // 单端在线：登记最新 token，并把该账号此前在线的端（桌面端 / 浏览器）顶下线
+                Object token = result.get("token");
+                wsHandler.onUserLogin(user.getId(), token == null ? null : String.valueOf(token));
+            }
             return ok(result);
         } catch (RuntimeException e) {
             return fail(e.getMessage());
@@ -92,7 +99,11 @@ public class AuthController {
     @PostMapping("/logout")
     public Map<String, Object> logout(HttpServletRequest request) {
         User user = (User) request.getAttribute("currentUser");
-        if (user != null) onlineService.logout(user.getId());
+        if (user != null) {
+            onlineService.logout(user.getId());
+            Object token = request.getAttribute("currentToken");
+            wsHandler.onUserLogout(user.getId(), token == null ? null : String.valueOf(token));
+        }
         return ok(Map.of("loggedOut", true));
     }
 

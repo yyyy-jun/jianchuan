@@ -13,8 +13,9 @@ import lombok.NoArgsConstructor;
  *
  * <p>type 取值说明：
  * <ul>
- *   <li>{@code CHAT} —— 聊天消息，contentType 区分 TEXT / IMAGE / FILE（WEB 端落 MySQL）</li>
- *   <li>{@code CHAT_ACK} —— 服务端回执，persisted=false 表示仅转发未落库</li>
+ *   <li>{@code CHAT} —— 聊天消息，contentType 区分 TEXT / IMAGE / FILE（Web 端与桌面端统一落 MySQL）</li>
+ *   <li>{@code CHAT_ACK} —— 服务端落库回执，携带服务端消息 ID</li>
+ *   <li>{@code KICKED} —— 账号在其他端登录，当前连接被顶下线</li>
  *   <li>{@code AUTH} / {@code AUTH_OK} —— WebSocket 鉴权，AUTH 带 clientType</li>
  *   <li>{@code FILE_OFFER} / {@code FILE_ACCEPT} / {@code FILE_REJECT} —— 文件发送请求与应答</li>
  *   <li>{@code FILE_READY} / {@code FILE_PROGRESS} / {@code FILE_DONE} / {@code FILE_ERROR} / {@code FILE_CANCEL} —— 实时传输信令</li>
@@ -92,9 +93,9 @@ public class ChatMessage {
     /** 内容类型提示：例如 CHAT 消息带 contentType='IMAGE' 表示图片消息 */
     private String contentType;
 
-    /** 发送端类型：WEB / DESKTOP，由服务端在 AUTH 时确定，用于区分历史存放位置 */
+    /** 发送端类型：WEB / DESKTOP，由服务端在 AUTH 时确定（用于前端标识消息来源端） */
     private String clientType;
 
-    /** ACK 回执标记：false 表示服务端仅转发、未写入 MySQL（桌面端消息） */
+    /** 落库标记：CHAT / CHAT_ACK 均为 true（桌面端与 Web 端消息统一写入 MySQL） */
     private Boolean persisted;
 }

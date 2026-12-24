@@ -54,25 +54,13 @@ public class MessageRouterService {
 
     /**
      * 路由消息。
-     * WEB 端 CHAT 先永久落库再推送；DESKTOP 端只做合法性校验与实时转发，
-     * 历史由各客户端落本机，MySQL 不保存桌面端消息。
+     * CHAT：Web 端与桌面端统一先落 MySQL 再实时推送，双方都能离线补收、刷新后保留历史、撤回删除。
      * 文件控制消息和 ALL 广播保持原有实时转发语义，不写入聊天历史。
      */
     public ChatMessage route(ChatMessage message) {
         if ("CHAT".equals(message.getType())) {
             Long senderId = Long.parseLong(message.getFrom());
-            boolean desktopOnly = "DESKTOP".equalsIgnoreCase(message.getClientType());
-            ChatMessage outbound;
-            if (desktopOnly) {
-                String target = chatService.validateChatMessage(message, senderId);
-                ChatMessage.ChatMessageBuilder builder = message.toBuilder().persisted(false);
-                if (target.startsWith("G:")) {
-                    builder.groupId(Long.parseLong(target.substring(2)));
-                }
-                outbound = builder.build();
-            } else {
-                outbound = chatService.persistMessage(message, senderId);
-            }
+            ChatMessage outbound = chatService.persistMessage(message, senderId);
             if (outbound.getGroupId() != null) {
                 for (Long memberId : chatService.getGroupMemberIds(outbound.getGroupId())) {
                     if (!Objects.equals(memberId, senderId)) sendOrStore(memberId, outbound);

@@ -42,11 +42,13 @@ public class JwtAuthInterceptor implements HandlerInterceptor {
         if (token != null && !token.isBlank()) {
             Claims claims = jwtUtil.parse(token);
             if (claims != null) {
+                final String tokenValue = token;
                 Long userId = Long.parseLong(claims.getSubject());
                 // 从 DB 查最新状态（确保用户没被禁用）
                 userRepo.findById(userId).ifPresent(user -> {
                     request.setAttribute("currentUser", user);
                     request.setAttribute("tokenUser", claims);
+                    request.setAttribute("currentToken", tokenValue);
                 });
                 if (request.getAttribute("currentUser") != null) {
                     return true;
